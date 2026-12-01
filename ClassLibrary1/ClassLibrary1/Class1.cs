@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -7,8 +8,8 @@ using Autodesk.Revit.UI;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI.Selection;
 using System.Windows.Forms;
-namespace ClassLibrary1
 
+namespace ClassLibrary1
 {
     [Autodesk.Revit.Attributes.Transaction(Autodesk.Revit.Attributes.TransactionMode.Manual)]
     public class Class1 : IExternalCommand
@@ -18,53 +19,88 @@ namespace ClassLibrary1
             UIDocument uidoc = commandData.Application.ActiveUIDocument;
             ICollection<ElementId> ids = uidoc.Selection.GetElementIds();
             Document doc = uidoc.Document;
-            string modelPath = doc.PathName;
-            string modelTitle = doc.Title;
-            //MessageBox.Show("modelTitle = " + modelTitle);
-            StreamWriter sw = new StreamWriter(modelPath.Replace(doc.Title + ".rvt", "Result.txt"));
-            //MessageBox.Show("modelPath = " + modelPath.ToString());
 
-            sw.WriteLine("BaseConstraint\tVolumne\tArea\tLength");
-            foreach (ElementId elemId in ids)
+            string modelPath = doc.PathName;
+            if (string.IsNullOrEmpty(modelPath))
             {
-                Element elem = doc.GetElement(elemId);
-                Wall wall = elem as Wall;
-                if (wall != null)
+                MessageBox.Show("Vui lòng lưu file Revit (.rvt) trước khi xuất dữ liệu!");
+                return Result.Cancelled;
+            }
+
+            string filePath = Path.Combine(Path.GetDirectoryName(modelPath), "Result.txt");
+            using (StreamWriter sw = new StreamWriter(filePath))
+            {
+                sw.WriteLine("ColumnType\tChieuDai(Height)\tChieuRong(b)\tChieuCaoTietDien(h)\tTheTich(Volume)");
+
+                foreach (ElementId elemId in ids)
                 {
-                    string condition = findCondition(wall, doc);
-                    double volume = findVolume(wall);
-                    double area = findArea(wall);
-                    double length = findLength(wall);
-                    sw.WriteLine(condition + "\t" + volume + "\t" + area + "\t" + length);
+                    Element elem = doc.GetElement(elemId);
+                    FamilyInstance column = elem as FamilyInstance;
+
+                    // Kiểm tra đối tượng là Cột kết cấu (OST_StructuralColumns) hoặc Cột kiến trúc (OST_Columns)
+                    if (column != null && column.Category != null &&
+                       (column.Category.Id.Value == (long)BuiltInCategory.OST_StructuralColumns ||
+                        column.Category.Id.Value == (long)BuiltInCategory.OST_Columns))
+                    {
+                        string typeName = column.Name;
+                        double length = findLength(column);         // Chiều cao/dài của cột
+                        double width = findWidth(column, doc);      // Bề rộng tiết diện (b)
+                        double depth = findDepth(column, doc);      // Chiều cao tiết diện (h)
+                        double volume = findVolume(column);         // Thể tích cột
+
+                        sw.WriteLine($"{typeName}\t{length:F3}\t{width:F3}\t{depth:F3}\t{volume:F3}");
+                    }
                 }
             }
-            sw.Close();
-            MessageBox.Show("Đã lưu file dữ liệu của tường thành công");
+
+            MessageBox.Show("Đã lưu file dữ liệu của cột thành công tại:\n" + filePath);
             return Result.Succeeded;
         }
-        private double findVolume(Element elem)
-        {
-            double volume = 0.0;
-            volume = elem.LookupParameter("Volume").AsDouble();
-            return volume;
-        }
-        private string findCondition(Element elem, Document doc)
-        {
-            string name = null;
-            name = doc.GetElement(elem.LookupParameter("Base Constraint").AsElementId()).Name;
-            return name;
-        }
-        private double findArea(Element elem)
-        {
-            double area = 0.0;
-            area = elem.LookupParameter("Area").AsDouble();
-            return area;
-        }
+
+        // 1. Lấy chiều dài (chiều cao đứng của cột) - Quy đổi từ feet sang mét (m)
         private double findLength(Element elem)
         {
-            double length = 0.0;
-            length = elem.LookupParameter("Length").AsDouble();
-            return length;
+            Parameter p = elem.get_Parameter(BuiltInParameter.INSTANCE_LENGTH_PARAM) ?? elem.LookupParameter("Length");
+            if (p != null)
+                return UnitUtils.ConvertFromInternalUnits(p.AsDouble(), UnitTypeId.Meters);
+            return 0.0;
+        }
+
+        // 2. Lấy chiều rộng tiết diện cột (b) nằm trong FamilySymbol (Type) - Quy đổi sang mét (m)
+        private double findWidth(FamilyInstance column, Document doc)
+        {
+            ElementType symbol = doc.GetElement(column.GetTypeId()) as ElementType;
+            if (symbol == null) return 0.0;
+
+            Parameter p = symbol.LookupParameter("b")
+                       ?? symbol.LookupParameter("Width")
+                       ?? symbol.LookupParameter("Depth");
+            if (p != null)
+                return UnitUtils.ConvertFromInternalUnits(p.AsDouble(), UnitTypeId.Meters);
+            return 0.0;
+        }
+
+        // 3. Lấy chiều cao tiết diện cột (h) nằm trong FamilySymbol (Type) - Quy đổi sang mét (m)
+        private double findDepth(FamilyInstance column, Document doc)
+        {
+            ElementType symbol = doc.GetElement(column.GetTypeId()) as ElementType;
+            if (symbol == null) return 0.0;
+
+            Parameter p = symbol.LookupParameter("h")
+                       ?? symbol.LookupParameter("Height")
+                       ?? symbol.LookupParameter("Depth");
+            if (p != null)
+                return UnitUtils.ConvertFromInternalUnits(p.AsDouble(), UnitTypeId.Meters);
+            return 0.0;
+        }
+
+        // 4. Lấy thể tích cột - Quy đổi từ feet khối sang mét khối (m3)
+        private double findVolume(Element elem)
+        {
+            Parameter p = elem.get_Parameter(BuiltInParameter.HOST_VOLUME_COMPUTED) ?? elem.LookupParameter("Volume");
+            if (p != null)
+                return UnitUtils.ConvertFromInternalUnits(p.AsDouble(), UnitTypeId.CubicMeters);
+            return 0.0;
         }
     }
 }
