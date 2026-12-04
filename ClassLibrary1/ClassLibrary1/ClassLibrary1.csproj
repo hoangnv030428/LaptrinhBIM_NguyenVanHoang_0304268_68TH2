@@ -16,8 +16,4 @@
     </Reference>
   </ItemGroup>
 
-  <ItemGroup>
-    <Folder Include="Anh_04_12_VD1\" />
-  </ItemGroup>
-
 </Project>
